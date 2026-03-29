@@ -117,6 +117,28 @@ function extractCsrfToken(html: string): string {
   return match[1];
 }
 
+function extractReactActionName(html: string): string {
+  const match = html.match(/name="(\$ACTION_ID_[^"]+)"/);
+  if (!match?.[1]) {
+    throw new Error("Missing React action name in HTML.");
+  }
+  return match[1];
+}
+
+function extractHiddenInputValue(html: string, name: string): string | null {
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = html.match(new RegExp(`<input[^>]+name="${escapedName}"[^>]+value="([^"]*)"`, "i"));
+  if (!match?.[1]) {
+    return null;
+  }
+  return match[1]
+    .replaceAll("&quot;", "\"")
+    .replaceAll("&amp;", "&")
+    .replaceAll("&#39;", "'")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">");
+}
+
 async function readStreamUntil(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   predicate: (text: string) => boolean,
@@ -245,6 +267,162 @@ test("server actions reject invalid CSRF tokens", async () => {
   expect(actionResponse.status).toBe(403);
   expect(payload.ok).toBe(false);
   expect(payload.error).toBe("Invalid CSRF token.");
+});
+
+test("react form actions render progressive enhancement markup and redirect browser posts", async () => {
+  const { baseUrl } = await spawnServerProcess(developmentServerScript(PLAYGROUND_ROOT));
+
+  const pageResponse = await fetch(`${baseUrl}/`);
+  const html = await pageResponse.text();
+  const cookieHeader = pageResponse.headers.get("set-cookie")?.split(";", 1)[0] ?? "";
+  const actionName = extractReactActionName(html);
+  const boundArgs = extractHiddenInputValue(html, "_bound");
+
+  expect(html).toContain('action="/_reora/actions"');
+  expect(actionName).toContain("incrementCounterFromForm");
+  expect(boundArgs).not.toBeNull();
+
+  const formBody = new URLSearchParams();
+  formBody.set(actionName, "");
+  formBody.set("_bound", boundArgs!);
+  formBody.set("step", "1");
+
+  const actionResponse = await fetch(`${baseUrl}/_reora/actions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Cookie: cookieHeader,
+      Referer: `${baseUrl}/`,
+    },
+    body: formBody,
+    redirect: "manual",
+  });
+
+  expect(actionResponse.status).toBe(303);
+  expect(actionResponse.headers.get("location")).toBe(`${baseUrl}/`);
+});
+
+test("server actions can set cookies and request a client refresh", async () => {
+  const appRoot = await createTempAppCopy();
+  await writeFile(
+    path.join(appRoot, "src", "app", "page.tsx"),
+    `export default function Page() { return <main>Cookie mutation test</main>; }\n`,
+  );
+  await writeFile(
+    path.join(appRoot, "src", "app", "actions.ts"),
+    `'use server'\nimport { cookies } from "reora/headers";\nexport async function setGreeting() { const store = await cookies(); store.set("greeting", "hello", { path: "/", httpOnly: true }); return { ok: true }; }\n`,
+  );
+
+  const { baseUrl } = await spawnServerProcess(developmentServerScript(appRoot));
+  const pageResponse = await fetch(`${baseUrl}/`);
+  const html = await pageResponse.text();
+  const csrfToken = extractCsrfToken(html);
+  const cookieHeader = pageResponse.headers.get("set-cookie")?.split(";", 1)[0] ?? "";
+
+  const actionResponse = await fetch(`${baseUrl}/_reora/actions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+      "X-Reora-CSRF": csrfToken,
+    },
+    body: JSON.stringify({
+      id: "src/app/actions.ts#setGreeting",
+      args: [],
+    }),
+  });
+  const payload = await actionResponse.json() as { ok: boolean; refresh?: boolean };
+
+  expect(actionResponse.status).toBe(200);
+  expect(payload.ok).toBe(true);
+  expect(payload.refresh).toBe(true);
+  expect(actionResponse.headers.get("set-cookie")).toContain("greeting=hello");
+});
+
+test("route not-found files render with a 404 status", async () => {
+  const appRoot = await createTempAppCopy();
+  await writeFile(
+    path.join(appRoot, "src", "app", "page.tsx"),
+    `import { notFound } from "reora/navigation";\nexport default function Page() { notFound(); }\n`,
+  );
+  await writeFile(
+    path.join(appRoot, "src", "app", "not-found.tsx"),
+    `export default function NotFoundPage() { return <main>Missing from route file</main>; }\n`,
+  );
+
+  const { baseUrl } = await spawnServerProcess(developmentServerScript(appRoot));
+  const response = await fetch(`${baseUrl}/`);
+  const html = await response.text();
+
+  expect(response.status).toBe(404);
+  expect(html).toContain("Missing from route file");
+});
+
+test("route error files render with a 500 status instead of the Bun fallback page", async () => {
+  const appRoot = await createTempAppCopy();
+  await writeFile(
+    path.join(appRoot, "src", "app", "page.tsx"),
+    `export default function BrokenPage() { throw new Error("route component exploded"); }\n`,
+  );
+  await writeFile(
+    path.join(appRoot, "src", "app", "error.tsx"),
+    `export default function ErrorPage({ error }: { error: Error }) { return <main>Route error boundary: {error.message}</main>; }\n`,
+  );
+
+  const { baseUrl } = await spawnServerProcess(developmentServerScript(appRoot));
+  const response = await fetch(`${baseUrl}/`);
+  const html = await response.text();
+
+  expect(response.status).toBe(500);
+  expect(html).toContain("Route error boundary:");
+  expect(html).toContain("route component exploded");
+  expect(html).not.toContain("Reora development error");
+});
+
+test("route params are available as awaitable values", async () => {
+  const appRoot = await createTempAppCopy();
+  await writeFile(
+    path.join(appRoot, "src", "app", "posts", "[id]", "page.tsx"),
+    `export default async function PostPage({ params }: { params: Promise<{ id: string }> }) { const { id } = await params; return <main>Awaited route param: {id}</main>; }\n`,
+  );
+
+  const { baseUrl } = await spawnServerProcess(developmentServerScript(appRoot));
+  const response = await fetch(`${baseUrl}/posts/hello-world`);
+  const html = await response.text();
+
+  expect(response.status).toBe(200);
+  expect(html).toContain("Awaited route param:");
+  expect(html).toContain("hello-world");
+});
+
+test("development server renders Bun error HTML for uncaught request failures", async () => {
+  const appRoot = await createTempAppCopy();
+  const pagePath = path.join(appRoot, "src", "app", "page.tsx");
+  await writeFile(pagePath, `export default function BrokenPage() { throw new Error("route exploded"); }\n`);
+
+  const { baseUrl } = await spawnServerProcess(developmentServerScript(appRoot));
+  const response = await fetch(`${baseUrl}/`);
+  const html = await response.text();
+
+  expect(response.status).toBe(500);
+  expect(response.headers.get("content-type")).toContain("text/html");
+  expect(html).toContain("Reora development error");
+  expect(html).toContain("route exploded");
+  expect(html).toContain("&quot;pathname&quot;: &quot;/&quot;");
+});
+
+test("production server keeps uncaught request failures sanitized", async () => {
+  const appRoot = await createTempAppCopy();
+  const pagePath = path.join(appRoot, "src", "app", "page.tsx");
+  await writeFile(pagePath, `export default function BrokenPage() { throw new Error("production boom"); }\n`);
+
+  const { baseUrl } = await spawnServerProcess(productionServerWithBuildScript(appRoot, appRoot));
+  const response = await fetch(`${baseUrl}/`);
+  const text = await response.text();
+
+  expect(response.status).toBe(500);
+  expect(response.headers.get("content-type")).toContain("text/plain");
+  expect(text).toBe("Internal server error.");
 });
 
 test("development server rebuilds changed routes without restarting", async () => {

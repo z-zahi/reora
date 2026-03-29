@@ -4,6 +4,7 @@ export {
   cacheTag,
   configureCacheRuntime,
   createCacheKey,
+  refresh,
   revalidatePath,
   revalidateTag,
   wrapCache,

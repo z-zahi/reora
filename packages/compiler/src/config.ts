@@ -226,7 +226,7 @@ export async function loadReoraConfig(rootDir: string): Promise<ResolvedReoraCon
       assetPrefix,
       runtimeEntryNaming: userConfig?.build?.runtimeEntryNaming ?? "runtime/[name]-[hash].[ext]",
       moduleEntryNaming: userConfig?.build?.moduleEntryNaming ?? "modules/[name]-[hash].[ext]",
-      chunkNaming: userConfig?.build?.chunkNaming ?? "chunks/[name]-[hash].[ext]",
+      chunkNaming: userConfig?.build?.chunkNaming ?? "[name]-[hash].[ext]",
     },
     dev: {
       liveReload: userConfig?.dev?.liveReload ?? true,

@@ -64,3 +64,31 @@ test("wrapCache supports tag and path invalidation", async () => {
   await withRequestCache("/demo", compute);
   expect(calls).toBe(3);
 });
+
+test("identical GET fetches are memoized within a request scope", async () => {
+  let calls = 0;
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch() {
+      calls += 1;
+      return Response.json({ ok: true, calls });
+    },
+  });
+
+  try {
+    await withRequestCache("/fetch-demo", async () => {
+      const [first, second] = await Promise.all([
+        fetch(`http://127.0.0.1:${server.port}/data`),
+        fetch(`http://127.0.0.1:${server.port}/data`),
+      ]);
+
+      expect(await first.json()).toEqual({ ok: true, calls: 1 });
+      expect(await second.json()).toEqual({ ok: true, calls: 1 });
+    });
+
+    expect(calls).toBe(1);
+  } finally {
+    server.stop(true);
+  }
+});

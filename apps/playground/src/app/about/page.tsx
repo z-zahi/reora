@@ -1,9 +1,14 @@
+
+
+
 export default function AboutPage() {
 
   console.log("Rendering about page");
+
+  
   return (
     <article className="article">
-      <h2>About This aa</h2>
+      <h2>About This asd</h2>
       <p>
         This route is a plain server component. It shares the root layout and
         renders with the same Bun runtime request pipeline as the home page.

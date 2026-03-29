@@ -5,6 +5,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./cache": "./src/cache.ts",
+    "./headers": "./src/headers.ts",
+    "./navigation": "./src/navigation.ts",
     "./server": "./src/server.ts",
     "./server-only": "./src/server-only.ts"
   }

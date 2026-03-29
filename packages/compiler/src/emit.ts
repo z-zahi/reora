@@ -62,7 +62,7 @@ async function emitActionStubModule(project: ScannedProject, target: ModuleMeta,
   const filePath = actionStubModulePath(generatedDir, target.absPath);
   const moduleActions = project.actionManifest.byModule[target.moduleId] ?? {};
   const statements = [
-    `import { callServer } from ${JSON.stringify(posixRelative(filePath, runtimePackageFile(project, "actions-client.ts")))};`,
+    `import { createServerReference } from ${JSON.stringify(posixRelative(filePath, runtimePackageFile(project, "server-reference.ts")))};`,
   ];
 
   for (const exportName of target.exports) {
@@ -73,7 +73,7 @@ async function emitActionStubModule(project: ScannedProject, target: ModuleMeta,
 
     const localName = exportName === "default" ? "__defaultAction" : exportName;
     statements.push(
-      `const ${localName} = (...args) => callServer(${JSON.stringify(actionId)}, args);`,
+      `const ${localName} = createServerReference(${JSON.stringify(actionId)});`,
       `${localName}.actionId = ${JSON.stringify(actionId)};`,
     );
     if (exportName === "default") {

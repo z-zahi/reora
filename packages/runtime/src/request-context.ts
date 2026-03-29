@@ -1,21 +1,33 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { assertCacheSafeRequestAccess } from "./cache";
+import {
+  applyRequestStateToResponse,
+  createRequestState,
+  getRequestState,
+  type RequestState,
+  type RequestStateContext,
+  withRequestState,
+} from "./request-state";
 
-export interface RequestContext {
-  request: Request;
-  requestId: string;
-  origin: string;
-  pathname: string;
-}
-
-const requestContextStorage = new AsyncLocalStorage<RequestContext>();
+export interface RequestContext extends RequestStateContext {}
 
 export function withRequestContext<T>(context: RequestContext, fn: () => Promise<T>): Promise<T> {
-  return requestContextStorage.run(context, fn);
+  return withRequestState(createRequestState(context), fn);
+}
+
+export function withRequestResponseContext(context: RequestContext, fn: () => Promise<Response>): Promise<Response> {
+  const state = createRequestState(context);
+  return withRequestState(state, async () => {
+    const response = await fn();
+    return applyRequestStateToResponse(response, state);
+  });
 }
 
 export function getRequestContext(): RequestContext | undefined {
-  return requestContextStorage.getStore();
+  return getRequestState();
+}
+
+export function getRequestContextState(): RequestState | undefined {
+  return getRequestState();
 }
 
 export function currentRequest(): Request {

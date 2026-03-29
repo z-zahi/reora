@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CacheAdapter, CacheSnapshot } from "@reora/compiler";
+import { markActionRefresh, markRevalidatedPath, markRevalidatedTag } from "./request-state";
 
 interface RequestCacheContext {
   memo: Map<string, Promise<unknown>>;
+  fetchMemo: Map<string, Promise<Response>>;
   path?: string;
 }
 
@@ -38,6 +40,63 @@ export class InMemoryCacheAdapter implements CacheAdapter {
 const requestStorage = new AsyncLocalStorage<RequestCacheContext>();
 const scopeStorage = new AsyncLocalStorage<CacheScope>();
 let activeAdapter: CacheAdapter = new InMemoryCacheAdapter();
+const nativeFetch = globalThis.fetch.bind(globalThis);
+
+function stableSerializeHeaders(headers: Headers): string {
+  const entries: Array<[string, string]> = [];
+  headers.forEach((value, key) => {
+    entries.push([key, value]);
+  });
+  return JSON.stringify(entries.sort(([left], [right]) => left.localeCompare(right)));
+}
+
+function createFetchMemoKey(input: RequestInfo | URL, init?: RequestInit): string | null {
+  const request = input instanceof Request ? new Request(input, init) : new Request(input, init);
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    return null;
+  }
+
+  return JSON.stringify({
+    url: request.url,
+    method,
+    cache: request.cache,
+    credentials: request.credentials,
+    destination: request.destination,
+    integrity: request.integrity,
+    mode: request.mode,
+    redirect: request.redirect,
+    referrer: request.referrer,
+    referrerPolicy: request.referrerPolicy,
+    headers: stableSerializeHeaders(request.headers),
+  });
+}
+
+async function requestMemoizedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const context = requestStorage.getStore();
+  const key = context ? createFetchMemoKey(input, init) : null;
+  if (!context || !key) {
+    return nativeFetch(input, init);
+  }
+
+  const existing = context.fetchMemo.get(key);
+  if (existing) {
+    return (await existing).clone();
+  }
+
+  const pending = nativeFetch(input, init).catch((error) => {
+    context.fetchMemo.delete(key);
+    throw error;
+  });
+  context.fetchMemo.set(key, pending);
+  return (await pending).clone();
+}
+
+if (!(globalThis.fetch as typeof fetch & { __reoraWrapped?: boolean }).__reoraWrapped) {
+  const wrapped = requestMemoizedFetch as typeof fetch & { __reoraWrapped?: boolean };
+  wrapped.__reoraWrapped = true;
+  globalThis.fetch = wrapped;
+}
 
 function stableSerialize(value: unknown): string {
   if (value === null || value === undefined) {
@@ -83,9 +142,23 @@ export function createCacheKey(id: string, args: unknown[]): string {
 }
 
 export async function withRequestCache<T>(path: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const existing = requestStorage.getStore();
+  if (existing) {
+    const previousPath = existing.path;
+    if (path !== undefined) {
+      existing.path = path;
+    }
+    try {
+      return await fn();
+    } finally {
+      existing.path = previousPath;
+    }
+  }
+
   return requestStorage.run(
     {
       memo: new Map(),
+      fetchMemo: new Map(),
       path,
     },
     fn,
@@ -156,6 +229,7 @@ export async function revalidateTag(tag: string): Promise<void> {
       await activeAdapter.delete(key);
     }
   }
+  markRevalidatedTag(tag);
 }
 
 export async function revalidatePath(pathname: string): Promise<void> {
@@ -165,6 +239,11 @@ export async function revalidatePath(pathname: string): Promise<void> {
       await activeAdapter.delete(key);
     }
   }
+  markRevalidatedPath(pathname);
+}
+
+export function refresh(): void {
+  markActionRefresh();
 }
 
 export function resetCaches(): void {

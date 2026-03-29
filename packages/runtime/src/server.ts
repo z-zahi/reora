@@ -9,7 +9,7 @@ import { closeDevSession, getDevSession, LIVE_RELOAD_PATH } from "./dev-session"
 import { withRequestFields } from "./logger";
 import { renderFlightResponse, renderPageResponse } from "./render";
 import { createRouteMatcherIndex, matchApiRoute, matchPage, type RouteMatcherIndex } from "./router";
-import { resolveRequestOrigin, withRequestContext } from "./request-context";
+import { resolveRequestOrigin, withRequestResponseContext } from "./request-context";
 
 export type ServerMode = "development" | "production";
 
@@ -23,6 +23,106 @@ interface CreateRequestHandlerOptions {
 
 const routeMatcherCache = new Map<string, RouteMatcherIndex>();
 let readinessState = true;
+
+function normalizeError(error: unknown, context: Record<string, unknown>): Error & Record<string, unknown> {
+  const normalized = (error instanceof Error ? error : new Error(String(error))) as Error & Record<string, unknown>;
+  for (const [key, value] of Object.entries(context)) {
+    normalized[key] = value;
+  }
+  return normalized;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderDevelopmentErrorPage(error: unknown): string {
+  const normalized = (error instanceof Error ? error : new Error(String(error))) as Error & Record<string, unknown>;
+  const message = normalized.message || "Unknown server error.";
+  const stack = normalized.stack ?? message;
+  const requestId = typeof normalized.requestId === "string" ? normalized.requestId : "unknown";
+  const pathname = typeof normalized.pathname === "string" ? normalized.pathname : "unknown";
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charSet="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Reora Development Error</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f7f1e7;
+        --panel: #fffaf2;
+        --ink: #1f1b16;
+        --muted: #6a5f52;
+        --accent: #b44819;
+        --border: #eadcc9;
+      }
+      body {
+        margin: 0;
+        font-family: "SF Mono", Menlo, monospace;
+        background: linear-gradient(180deg, #fff9ee 0%, var(--bg) 100%);
+        color: var(--ink);
+      }
+      main {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 32px 20px 48px;
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 28px;
+      }
+      p {
+        margin: 0 0 20px;
+        color: var(--muted);
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 16px 18px;
+        margin-bottom: 16px;
+      }
+      .label {
+        color: var(--accent);
+        font-weight: 700;
+        margin-bottom: 8px;
+      }
+      pre {
+        margin: 0;
+        white-space: pre-wrap;
+        word-break: break-word;
+        overflow: auto;
+        line-height: 1.55;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Reora development error</h1>
+      <p>Bun caught an uncaught request failure and surfaced it through the development error handler.</p>
+      <section class="panel">
+        <div class="label">Request</div>
+        <pre>${escapeHtml(JSON.stringify({ requestId, pathname }, null, 2))}</pre>
+      </section>
+      <section class="panel">
+        <div class="label">Message</div>
+        <pre>${escapeHtml(message)}</pre>
+      </section>
+      <section class="panel">
+        <div class="label">Stack</div>
+        <pre>${escapeHtml(stack)}</pre>
+      </section>
+    </main>
+  </body>
+</html>`;
+}
 
 async function importModule<T = Record<string, unknown>>(modulePath: string): Promise<T> {
   return import(pathToFileURL(modulePath).href) as Promise<T>;
@@ -115,6 +215,7 @@ export function createRequestHandler(options: CreateRequestHandlerOptions = {}):
 
   return async (request: Request) => {
     const requestId = crypto.randomUUID();
+    const pathname = new URL(request.url).pathname;
     try {
       const build = fixedBuild
         ? await fixedBuild
@@ -137,7 +238,7 @@ export function createRequestHandler(options: CreateRequestHandlerOptions = {}):
         return withRequestHeaders(Response.json({ ok: readinessState }), requestId);
       }
 
-      const response = await withRequestContext(
+      const response = await withRequestResponseContext(
         {
           request,
           requestId,
@@ -222,6 +323,12 @@ export function createRequestHandler(options: CreateRequestHandlerOptions = {}):
         requestId,
         error: error instanceof Error ? error.message : String(error),
       });
+      if (mode === "development") {
+        throw normalizeError(error, {
+          requestId,
+          pathname,
+        });
+      }
       return withRequestHeaders(createInternalErrorResponse(error, mode), requestId);
     }
   };
@@ -240,9 +347,23 @@ export function startServer(options: CreateRequestHandlerOptions = {}): Bun.Serv
   });
 
   const server = Bun.serve({
+    development: mode === "development",
     port: options.port ?? Number(process.env.PORT ?? 3000),
     hostname: options.hostname ?? process.env.HOST ?? "0.0.0.0",
     fetch: createRequestHandler({ rootDir, mode, build: options.build }),
+    error(error) {
+      if (mode !== "development") {
+        return createInternalErrorResponse(error, mode);
+      }
+
+      return new Response(renderDevelopmentErrorPage(error), {
+        status: 500,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
+    },
   });
 
   const shutdown = () => {

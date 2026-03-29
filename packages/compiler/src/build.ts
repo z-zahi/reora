@@ -83,6 +83,14 @@ async function persistBuildOutputs(result: Awaited<ReturnType<typeof Bun.build>>
   }));
 }
 
+function assertFilesExist(paths: Iterable<string>, label: string): void {
+  for (const filePath of paths) {
+    if (!existsSync(filePath)) {
+      throw new Error(`Missing ${label} asset: ${filePath}`);
+    }
+  }
+}
+
 function toPublicHref(baseDir: string, assetPrefix: string, outputPath: string): string {
   const relativePath = normalizeSlashes(path.relative(baseDir, outputPath));
   return `${assetPrefix}/${relativePath}`.replaceAll("//", "/");
@@ -180,6 +188,16 @@ function buildClientManifest(
   };
 }
 
+function validateClientManifestAssets(
+  runtimeEntry: { outputPath: string; imports: string[] },
+  clientEntries: Array<{ build: { outputPath: string; imports: string[] } }>,
+): void {
+  assertFilesExist([runtimeEntry.outputPath, ...runtimeEntry.imports], "runtime");
+  for (const entry of clientEntries) {
+    assertFilesExist([entry.build.outputPath, ...entry.build.imports], "client");
+  }
+}
+
 function createBuildId(buildKey: string): string {
   return createHash("sha1").update(buildKey).digest("hex").slice(0, 12);
 }
@@ -229,6 +247,8 @@ export async function buildApp(options: { rootDir?: string; force?: boolean } = 
       const graph = splitGraph(project.routeManifest, project.modules, project.config.rootDir);
       const emitted = await emitGeneratedSources(project, graph, buildId);
 
+      await rm(project.config.build.clientDir, { recursive: true, force: true });
+      await rm(project.config.build.manifestsDir, { recursive: true, force: true });
       await ensureDir(project.config.build.clientDir);
       await ensureDir(project.config.build.manifestsDir);
       await copyStaticStyles(project.config);
@@ -290,6 +310,7 @@ export async function buildApp(options: { rootDir?: string; force?: boolean } = 
           build: resolved,
         };
       });
+      validateClientManifestAssets(runtimeBuild, clientEntryBuilds);
 
       const runtimeManifest = {
         ...buildRuntimeManifest(project.config),

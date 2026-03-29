@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { scanProject, splitGraph } from "../packages/compiler/src/index";
@@ -13,6 +13,10 @@ async function buildAppInChild(rootDir: string, force = true): Promise<{
   buildId: string;
   generatedDir: string;
   actionModulePath: string;
+  runtimeOutputPath: string;
+  counterOutputPath: string;
+  clientDir: string;
+  clientManifestPath: string;
 }> {
   const script = `
     const { buildApp } = await import(${JSON.stringify(pathToFileURL(path.join(WORKSPACE_ROOT, "packages", "compiler", "src", "index.ts")).href)});
@@ -21,6 +25,10 @@ async function buildAppInChild(rootDir: string, force = true): Promise<{
       buildId: result.buildId,
       generatedDir: result.generatedDir,
       actionModulePath: result.manifests.actions.actions["src/app/actions.ts#incrementCounter"]?.modulePath ?? null,
+      runtimeOutputPath: result.manifests.client.runtime.outputPath,
+      counterOutputPath: result.manifests.client.modules["src/components/counter-card.tsx"]?.outputPath ?? null,
+      clientDir: result.config.build.clientDir,
+      clientManifestPath: result.config.build.manifestsDir + "/client.json",
     }));
   `;
   const child = Bun.spawn({
@@ -44,7 +52,27 @@ async function buildAppInChild(rootDir: string, force = true): Promise<{
     buildId: string;
     generatedDir: string;
     actionModulePath: string;
+    runtimeOutputPath: string;
+    counterOutputPath: string;
+    clientDir: string;
+    clientManifestPath: string;
   };
+}
+
+function extractAssetImports(source: string): string[] {
+  return [...source.matchAll(/\/assets\/[^"'`)\s]+\.js/g)].map(match => match[0]);
+}
+
+async function listClientFiles(clientDir: string): Promise<string[]> {
+  const files: string[] = [];
+  for await (const filePath of new Bun.Glob("**/*").scan({
+    cwd: clientDir,
+    absolute: true,
+    onlyFiles: true,
+  })) {
+    files.push(filePath);
+  }
+  return files.sort();
 }
 
 test("scanProject discovers app routes and action manifests", async () => {
@@ -103,6 +131,13 @@ test("buildApp ignores generated outputs in its cache key and only emits reachab
   const rscRoutePath = path.join(result.generatedDir, "rsc", "src", "app", "api", "route.ts");
   const clientCounterPath = path.join(result.generatedDir, "client", "src", "components", "counter-card.tsx");
   const clientDataPath = path.join(result.generatedDir, "client", "src", "lib", "data.ts");
+  const runtimeBundle = await readFile(result.runtimeOutputPath, "utf8");
+  const counterBundle = await readFile(result.counterOutputPath, "utf8");
+  const clientManifest = JSON.parse(await readFile(result.clientManifestPath, "utf8")) as {
+    runtime: { href: string; chunks: string[] };
+    modules: Record<string, { browserHref: string; chunks: string[] }>;
+  };
+  const clientFiles = await listClientFiles(result.clientDir);
 
   expect(await Bun.file(serverPagePath).exists()).toBe(false);
   expect(await Bun.file(serverRoutePath).exists()).toBe(true);
@@ -112,6 +147,23 @@ test("buildApp ignores generated outputs in its cache key and only emits reachab
   expect(await Bun.file(clientCounterPath).exists()).toBe(true);
   expect(await Bun.file(clientDataPath).exists()).toBe(false);
   expect(result.actionModulePath).toBe(serverActionPath);
+  expect(clientFiles.some(filePath => filePath.includes(`${path.sep}chunks${path.sep}`))).toBe(false);
+  expect(clientManifest.runtime.chunks.some(href => href.includes("/chunks/"))).toBe(false);
+  expect(clientManifest.modules["src/components/counter-card.tsx"]?.chunks.some(href => href.includes("/chunks/"))).toBe(false);
+
+  for (const assetHref of [...extractAssetImports(runtimeBundle), ...extractAssetImports(counterBundle)]) {
+    const outputPath = path.join(result.clientDir, assetHref.replace("/assets/", ""));
+    expect(await Bun.file(outputPath).exists()).toBe(true);
+  }
+
+  for (const href of [
+    clientManifest.runtime.href,
+    ...clientManifest.runtime.chunks,
+    ...Object.values(clientManifest.modules).flatMap(entry => [entry.browserHref, ...entry.chunks]),
+  ]) {
+    const outputPath = path.join(result.clientDir, href.replace("/assets/", ""));
+    expect(await Bun.file(outputPath).exists()).toBe(true);
+  }
 
   const ignoredOutputPath = path.join(APP_ROOT, "dist", "ignored-build-key.json");
   try {
@@ -121,6 +173,32 @@ test("buildApp ignores generated outputs in its cache key and only emits reachab
     expect(rebuilt.generatedDir).toBe(result.generatedDir);
   } finally {
     await rm(ignoredOutputPath, { force: true });
+  }
+});
+
+test("buildApp clears stale hashed browser assets before rebuilding", async () => {
+  const tempRoot = await mkdtemp(path.join(process.cwd(), ".tmp-reora-build-cleanup-"));
+  const appRoot = path.join(tempRoot, "playground");
+  await cp(APP_ROOT, appRoot, { recursive: true });
+
+  try {
+    const first = await buildAppInChild(appRoot, true);
+    const firstFiles = await listClientFiles(first.clientDir);
+
+    const counterPath = path.join(appRoot, "src", "components", "counter-card.tsx");
+    const original = await readFile(counterPath, "utf8");
+    await writeFile(counterPath, original.replace("Client Boundary", "Client Boundary Reloaded"));
+
+    const rebuilt = await buildAppInChild(appRoot, false);
+    const rebuiltFiles = await listClientFiles(rebuilt.clientDir);
+
+    for (const filePath of firstFiles) {
+      if (!rebuiltFiles.includes(filePath)) {
+        expect(await Bun.file(filePath).exists()).toBe(false);
+      }
+    }
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
   }
 });
 

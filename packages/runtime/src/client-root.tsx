@@ -3,6 +3,7 @@
 import React, { startTransition, useEffect, useEffectEvent, useState } from "react";
 import type { ClientManifest } from "@reora/compiler";
 import { fetchFlightTree } from "@reora/protocol";
+import { REORA_NAVIGATE_EVENT, REORA_REFRESH_EVENT } from "./actions-client";
 
 function normalizeHref(href: string): string {
   const url = new URL(href, window.location.origin);
@@ -34,9 +35,15 @@ export function ClientRoot(props: {
   const [currentHref, setCurrentHref] = useState(() => props.initialHref);
   const [currentTree, setCurrentTree] = useState(() => props.initialTree);
 
-  const navigate = useEffectEvent(async (nextHref: string, replace: boolean) => {
+  const navigate = useEffectEvent(async (
+    nextHref: string,
+    options: {
+      history: "push" | "replace" | "none";
+      allowSameHref?: boolean;
+    },
+  ) => {
     const normalized = normalizeHref(nextHref);
-    if (normalized === currentHref) {
+    if (!options.allowSameHref && normalized === currentHref) {
       return;
     }
 
@@ -47,15 +54,22 @@ export function ClientRoot(props: {
         setCurrentTree(nextTree);
       });
 
-      if (replace) {
+      if (options.history === "replace") {
         window.history.replaceState(null, "", normalized);
-      } else {
+      } else if (options.history === "push") {
         window.history.pushState(null, "", normalized);
       }
     } catch (error) {
       console.error("[reora] flight navigation failed", error);
       window.location.assign(normalized);
     }
+  });
+
+  const refreshCurrentRoute = useEffectEvent(() => {
+    void navigate(currentHref, {
+      history: "none",
+      allowSameHref: true,
+    });
   });
 
   useEffect(() => {
@@ -88,20 +102,42 @@ export function ClientRoot(props: {
       }
 
       event.preventDefault();
-      void navigate(href, false);
+      void navigate(href, { history: "push" });
     };
 
     const onPopState = () => {
-      void navigate(window.location.pathname + window.location.search, true);
+      void navigate(window.location.pathname + window.location.search, {
+        history: "none",
+        allowSameHref: true,
+      });
+    };
+
+    const onRefresh = () => {
+      refreshCurrentRoute();
+    };
+
+    const onNavigate = (event: Event) => {
+      const detail = (event as CustomEvent<{ href?: string; replace?: boolean }>).detail;
+      if (!detail?.href) {
+        return;
+      }
+      void navigate(detail.href, {
+        history: detail.replace ? "replace" : "push",
+        allowSameHref: true,
+      });
     };
 
     document.addEventListener("click", onClick);
     window.addEventListener("popstate", onPopState);
+    window.addEventListener(REORA_REFRESH_EVENT, onRefresh);
+    window.addEventListener(REORA_NAVIGATE_EVENT, onNavigate);
     return () => {
       document.removeEventListener("click", onClick);
       window.removeEventListener("popstate", onPopState);
+      window.removeEventListener(REORA_REFRESH_EVENT, onRefresh);
+      window.removeEventListener(REORA_NAVIGATE_EVENT, onNavigate);
     };
-  }, [navigate]);
+  }, [navigate, refreshCurrentRoute]);
 
   return <>{currentTree}</>;
 }
