@@ -1,0 +1,126 @@
+html {
+  color-scheme: light;
+  font-family: "IBM Plex Sans", "Avenir Next", sans-serif;
+  background:
+    radial-gradient(circle at top left, rgba(255, 212, 165, 0.55), transparent 28rem),
+    radial-gradient(circle at bottom right, rgba(128, 194, 255, 0.35), transparent 24rem),
+    #f8f4ec;
+}
+
+body {
+  margin: 0;
+  color: #1a1f2c;
+}
+
+a {
+  color: inherit;
+}
+
+.shell {
+  max-width: 70rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.25rem 4rem;
+}
+
+.hero {
+  display: grid;
+  gap: 0.75rem;
+  margin-bottom: 1.75rem;
+}
+
+.eyebrow {
+  margin: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  font-size: 0.72rem;
+  color: #805f3b;
+}
+
+.lede {
+  max-width: 52rem;
+  line-height: 1.65;
+  color: #4a5668;
+}
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem;
+  margin-top: 0.35rem;
+}
+
+.nav a {
+  text-decoration: none;
+  padding: 0.55rem 0.85rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.62);
+  border: 1px solid rgba(44, 57, 79, 0.08);
+}
+
+.panel {
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(44, 57, 79, 0.08);
+  border-radius: 1.5rem;
+  padding: 1.5rem;
+  box-shadow: 0 24px 80px rgba(23, 33, 56, 0.08);
+}
+
+.stack {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 1rem;
+}
+
+.card,
+.article {
+  border-radius: 1.25rem;
+  padding: 1.15rem;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(44, 57, 79, 0.08);
+}
+
+.card h2,
+.article h2 {
+  margin-top: 0;
+}
+
+.card p,
+.article p {
+  line-height: 1.65;
+  color: #465064;
+}
+
+.accent {
+  background: linear-gradient(135deg, rgba(255, 241, 219, 0.96), rgba(237, 245, 255, 0.94));
+}
+
+.button {
+  border: none;
+  border-radius: 999px;
+  padding: 0.75rem 1rem;
+  font: inherit;
+  background: #1f3b74;
+  color: white;
+  cursor: pointer;
+}
+
+.button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+@media (max-width: 700px) {
+  .shell {
+    padding: 1.25rem 1rem 2rem;
+  }
+
+  .panel {
+    padding: 1rem;
+  }
+}

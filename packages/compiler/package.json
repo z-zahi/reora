@@ -1,0 +1,9 @@
+{
+  "name": "@reora/compiler",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./react-compiler": "./src/react-compiler.ts"
+  }
+}
